@@ -22,7 +22,7 @@ Tecla piano[8] = {
   {19, 349, false, 0},
   {18, 392, false, 0},
   {5,  440, false, 0},
-  {17, 494, false, 0},
+  {27, 494, false, 0},
   {16, 523, false, 0}
 }; //estructura declarada del piano para las teclas
 // iniciamos tiempos para el debounce PT2
@@ -39,35 +39,32 @@ void setup() {
 void loop() {
   for (int i = 0; i < 8; i++) {
     bool estadoActual = (digitalRead(piano[i].pin) == LOW); //si la tecla está en low, es true(esta siendo presionada) logica pullup
-if (estadoActual!=piano[i].estadoAnterior && millis()-piano[i].ultimoCambio>=rebounce) // la tecla esta siendo pulsada
-{
-  piano[i].ultimoCambio=millis();
- // debounce para los botones, se asegura que el boton fue pulsado o soltado y que el tiempo que haya sido pusado sea mayor a 0,05 seg
-    if (estadoActual == true && piano[i].estadoAnterior == false) {
-     if (inicioSilencio>0) {  
-      unsigned long duracionSilencio=millis()-inicioSilencio; 
-      agregarNodo(0,duracionSilencio);
-       Serial.print("Silencio,");
-      Serial.println(duracionSilencio);
-     }
-     tone(pinBuzzer, piano[i].frecuencia);
-    
-      inicioNota=millis(); // iniciamos la cuenta de duracion de la nota, y contamos el silencio de la nota anterior
-    } 
-    else if (estadoActual == false && piano[i].estadoAnterior == true) // la tecla dejo de ser pulsada
-     {
-      unsigned long duracionNota=millis()-inicioNota;
-
-      noTone(pinBuzzer);
-      agregarNodo(piano[i].frecuencia,duracionNota);
-       Serial.println(i);
-       Serial.print(",");
-       Serial.println(duracionNota);
-      inicioSilencio=millis(); // iniciamos la cuenta de duracion del silencio y contamos la duracion de la nota anterior
+    if (estadoActual!=piano[i].estadoAnterior && millis()-piano[i].ultimoCambio>=rebounce) // la tecla esta siendo pulsada
+    {
+      piano[i].ultimoCambio=millis();
+      // debounce para los botones, se asegura que el boton fue pulsado o soltado y que el tiempo que haya sido pusado sea mayor a 0,05 seg
+      if (estadoActual == true && piano[i].estadoAnterior == false) {
+        if (inicioSilencio>0) {  
+          unsigned long duracionSilencio=millis()-inicioSilencio; 
+          agregarNodo(0,duracionSilencio);
+          Serial.print("Silencio,");
+          Serial.println(duracionSilencio);
+        }
+        tone(pinBuzzer, piano[i].frecuencia);
+        inicioNota=millis(); // iniciamos la cuenta de duracion de la nota, y contamos el silencio de la nota anterior
+      } 
+      else if (estadoActual == false && piano[i].estadoAnterior == true) // la tecla dejo de ser pulsada
+      {
+        unsigned long duracionNota=millis()-inicioNota;
+        noTone(pinBuzzer);
+        agregarNodo(piano[i].frecuencia,duracionNota);
+        Serial.print(i);
+        Serial.print(",");
+        Serial.println(duracionNota);
+        inicioSilencio=millis(); // iniciamos la cuenta de duracion del silencio y contamos la duracion de la nota anterior
+      }
+      piano[i].estadoAnterior = estadoActual; // Guarda el estado para la próxima vuelta
     }
-        piano[i].estadoAnterior = estadoActual; // Guarda el estado para la próxima vuelta
-
-  }
   }
   if (Serial.available() > 0) {
     char comando = Serial.read();
@@ -75,11 +72,12 @@ if (estadoActual!=piano[i].estadoAnterior && millis()-piano[i].ultimoCambio>=reb
       reproducirMelodia();
     } else if (comando == 'b') {
       borrarMelodia();
-    }
-    else if (comando == 'l') {
+    } else if (comando == 'l') {
       loopearMelodia();
     }
-} }
+  }
+}
+
 void agregarNodo (int frecuencia, unsigned long duracion) {
   Nodo *nuevo=new Nodo {frecuencia, duracion, nullptr};
   if(inicio==nullptr){
@@ -90,9 +88,10 @@ void agregarNodo (int frecuencia, unsigned long duracion) {
     fin = nuevo;
   }
 }
+
 void reproducirMelodia () {
   Nodo *aux=inicio;
-while (aux != nullptr) {
+  while (aux != nullptr) {
     if (aux->frecuencia > 0) {
       tone(pinBuzzer, aux->frecuencia);
     } else {
@@ -100,10 +99,10 @@ while (aux != nullptr) {
     }
     delay(aux->duracion);
     aux=aux->siguiente;
+  }
+  noTone(pinBuzzer); 
+}
 
-}
-noTone(pinBuzzer); 
-}
 void borrarMelodia() {
   while (inicio != nullptr) {
     Nodo* aux = inicio;
@@ -114,6 +113,7 @@ void borrarMelodia() {
   inicioSilencio = 0;
   Serial.println("Melodia borrada.");
 }
+
 void loopearMelodia() {
   if (inicio == nullptr) return; // Si no grabaste nada, sale directo
 
@@ -130,7 +130,7 @@ void loopearMelodia() {
 
     aux = aux->siguiente;
     if (aux == nullptr) {
-    aux=inicio;    
+      aux=inicio;    
     }
 
     if (Serial.available() > 0 && Serial.read() == 's') {
