@@ -2,7 +2,7 @@ import processing.serial.*;
 
 Serial puerto;
 String estado = "Sin conexion";
-String mensaje = "Toca las teclas en tu ESP32 para grabar...";
+String mensaje = "Toca las teclas en tu ESP32 o apreta T para calibrar 4/4...";
 
 // 8 teclas del piano (coinciden con Minipiano.ino)
 String[] nombres = {"DO", "RE", "MI", "FA", "SOL", "LA", "SI", "DO5"};
@@ -18,24 +18,34 @@ int teclaActiva = -1;
 int nroArchivo = 1;
 int SAMPLE_RATE = 44100; // Frecuencia estandar de audio para WAV (Reaper)
 
+// --- Datos de Minimos Cuadrados y metronomo visual 4/4 ---
+String bpmTexto    = "120.00 BPM (def)";
+String compasTexto = "2000 ms";
+String rmseTexto   = "--";
+String r2Texto     = "--";
+String estado4x4   = "SIN CALIBRAR";
+int pulsoActual    = 0;       // 0 = apagado, 1..4 = pulso activo
+boolean grabando4x4  = false;
+boolean loopeando4x4 = false;
+
+// --- AGREGADO: temporizador local para mostrar el avance del compas 4/4 ---
+int duracionCompasMs  = 2000;
+int inicioGrabacionMs = 0;
+
 void setup() {
-  size(720, 430);
+  size(720, 560);
   textAlign(CENTER, CENTER);
 
-  // Lista los puertos disponibles en la consola de abajo
-  String[] puertos = Serial.list();
-  printArray(puertos);
+  // Lista los puertos disponibles en la consola de abajo para referencia
+  printArray(Serial.list());
 
-  if (puertos.length > 0) {
-    // Si tu ESP32 no es puertos[0], cambialo por ejemplo a "COM3"
-    String puertoElegido = puertos[0];
-    try {
-      puerto = new Serial(this, puertoElegido, 115200);
-      puerto.bufferUntil('\n');
-      estado = "Conectado: " + puertoElegido;
-    } catch (Exception e) {
-      estado = "Puerto ocupado (cerra Monitor Serie de Arduino)";
-    }
+  String puertoElegido = "COM5";
+  try {
+    puerto = new Serial(this, puertoElegido, 115200);
+    puerto.bufferUntil('\n');
+    estado = "Conectado: " + puertoElegido;
+  } catch (Exception e) {
+    estado = "Error al abrir " + puertoElegido + " (cerra Monitor Serie de Arduino)";
   }
 }
 
@@ -45,18 +55,18 @@ void draw() {
   // Encabezado
   fill(255);
   textSize(22);
-  text("MINI PIANO ESP32", width / 2, 32);
+  text("MINI PIANO ESP32", width / 2, 30);
 
   fill(170);
   textSize(13);
-  text(estado + "   |   Eventos grabados: " + totalEventos, width / 2, 60);
+  text(estado + "   |   Eventos grabados: " + totalEventos, width / 2, 56);
 
   // Dibujar las 8 teclas
   for (int i = 0; i < 8; i++) {
     int x = 25 + i * 85;
-    int y = 90;
+    int y = 82;
     int w = 75;
-    int h = 130;
+    int h = 120;
 
     if (i == teclaActiva) {
       fill(56, 189, 248); // Resaltado cuando suena
@@ -68,25 +78,106 @@ void draw() {
 
     fill(255);
     textSize(18);
-    text(nombres[i], x + w / 2, y + 52);
+    text(nombres[i], x + w / 2, y + 48);
     textSize(12);
-    text(notasHz[i] + " Hz", x + w / 2, y + 85);
+    text(notasHz[i] + " Hz", x + w / 2, y + 80);
   }
 
-  // Fila 1 de botones: control del ESP32
-  dibujarBoton(25,  245, 160, 45, "PLAY [P]",   color(16, 185, 129));
-  dibujarBoton(195, 245, 160, 45, "LOOP [L]",   color(139, 92, 246));
-  dibujarBoton(365, 245, 160, 45, "STOP [S]",   color(245, 158, 11));
-  dibujarBoton(535, 245, 160, 45, "BORRAR [B]", color(239, 68, 68));
+  // Panel de Minimos Cuadrados e indicador 4/4
+  dibujarPanel4x4();
 
-  // Fila 2 de botones: guardar archivos en la PC
-  dibujarBoton(25,  305, 330, 45, "GUARDAR AUDIO WAV [W]", color(14, 165, 233));
-  dibujarBoton(365, 305, 330, 45, "GUARDAR TEXTO CSV [G]", color(20, 184, 166));
+  // Fila 1 de botones: control del ESP32
+  dibujarBoton(25,  324, 160, 44, "PLAY [P]",   color(16, 185, 129));
+  dibujarBoton(195, 324, 160, 44, "LOOP [L]",   color(139, 92, 246));
+  dibujarBoton(365, 324, 160, 44, "STOP [S]",   color(245, 158, 11));
+  dibujarBoton(535, 324, 160, 44, "BORRAR [B]", color(239, 68, 68));
+
+  // Fila 2 de botones: calibracion y grabacion 4/4
+  dibujarBoton(25,  380, 330, 44, "TAP TEMPO 4/4 [T]", color(236, 72, 153));
+  dibujarBoton(365, 380, 330, 44, "GRABAR 4/4 [C]",    color(99, 102, 241));
+
+  // Fila 3 de botones: guardar archivos en la PC
+  dibujarBoton(25,  436, 330, 44, "GUARDAR AUDIO WAV [W]", color(14, 165, 233));
+  dibujarBoton(365, 436, 330, 44, "GUARDAR TEXTO CSV [G]", color(20, 184, 166));
 
   // Mensaje inferior
   fill(220);
   textSize(13);
-  text(mensaje, width / 2, 390);
+  text(mensaje, width / 2, 520);
+}
+
+// Dibuja metricas numericas y las 4 luces de compas
+void dibujarPanel4x4() {
+  fill(30, 41, 65);
+  stroke(71, 85, 105);
+  rect(25, 216, 670, 92, 10);
+
+  // Columna izquierda: resultados de Minimos Cuadrados
+  textAlign(LEFT, CENTER);
+  noStroke();
+  fill(148, 163, 184);
+  textSize(11);
+  text("CALCULO NUMERICO - MINIMOS CUADRADOS (COMPAS 4/4)", 42, 236);
+
+  fill(248, 250, 252);
+  textSize(14);
+  text("Tempo: " + bpmTexto + "   |   Compas: " + compasTexto, 42, 263);
+
+  fill(186, 230, 253);
+  textSize(13);
+  text("RMSE: " + rmseTexto + "   |   R^2: " + r2Texto, 42, 288);
+
+  // Columna derecha: indicador visual de los 4 tiempos
+  textAlign(CENTER, CENTER);
+  if (grabando4x4) {
+    fill(52, 211, 153);
+  } else if (loopeando4x4) {
+    fill(196, 181, 253);
+  } else {
+    fill(203, 213, 225);
+  }
+  textSize(11);
+  text(estado4x4, 560, 236);
+
+  // Calcula en que tiempo (1..4) va la grabacion en vivo
+  int pulsoGrabacion = 0;
+  if (grabando4x4 && duracionCompasMs > 0) {
+    int transcurrido = millis() - inicioGrabacionMs;
+    int durPulso = max(1, duracionCompasMs / 4);
+    pulsoGrabacion = constrain((transcurrido / durPulso) + 1, 1, 4);
+  }
+
+  for (int b = 1; b <= 4; b++) {
+    int cx = 445 + (b - 1) * 58 + 28;
+    int cy = 274;
+
+    if (grabando4x4) {
+      // Se van prendiendo en verde los tiempos 1..4 mientras corre el compas
+      if (b <= pulsoGrabacion) {
+        fill(16, 185, 129);
+        stroke(110, 231, 183);
+      } else {
+        fill(20, 45, 42);
+        stroke(52, 211, 153);
+      }
+    } else if (loopeando4x4) {
+      // Violeta cuando el loop automatico ya esta sonando
+      fill(139, 92, 246);
+      stroke(196, 181, 253);
+    } else if (pulsoActual == b) {
+      // Pulso 1 en amarillo/dorado (acento) y 2..4 en celeste
+      fill(b == 1 ? color(245, 158, 11) : color(56, 189, 248));
+      stroke(255);
+    } else {
+      fill(20, 28, 45);
+      stroke(71, 85, 105);
+    }
+
+    ellipse(cx, cy, 36, 36);
+    fill(255);
+    textSize(14);
+    text(str(b), cx, cy);
+  }
 }
 
 void dibujarBoton(int x, int y, int w, int h, String texto, color c) {
@@ -100,13 +191,17 @@ void dibujarBoton(int x, int y, int w, int h, String texto, color c) {
 
 // Click con el mouse en los botones
 void mousePressed() {
-  if (mouseY >= 245 && mouseY <= 290) {
+  if (mouseY >= 324 && mouseY <= 368) {
     if (mouseX >= 25  && mouseX <= 185) enviarComando('p');
     if (mouseX >= 195 && mouseX <= 355) enviarComando('l');
     if (mouseX >= 365 && mouseX <= 525) enviarComando('s');
     if (mouseX >= 535 && mouseX <= 695) enviarComando('b');
   }
-  if (mouseY >= 305 && mouseY <= 350) {
+  if (mouseY >= 380 && mouseY <= 424) {
+    if (mouseX >= 25  && mouseX <= 355) enviarComando('t');
+    if (mouseX >= 365 && mouseX <= 695) enviarComando('c');
+  }
+  if (mouseY >= 436 && mouseY <= 480) {
     if (mouseX >= 25  && mouseX <= 355) guardarWAV();
     if (mouseX >= 365 && mouseX <= 695) guardarCSV();
   }
@@ -115,7 +210,7 @@ void mousePressed() {
 // Atajos de teclado
 void keyPressed() {
   char k = Character.toLowerCase(key);
-  if (k == 'p' || k == 'l' || k == 's' || k == 'b') {
+  if (k == 'p' || k == 'l' || k == 's' || k == 'b' || k == 't' || k == 'c') {
     enviarComando(k);
   } else if (k == 'w') {
     guardarWAV();
@@ -128,17 +223,54 @@ void enviarComando(char cmd) {
   if (puerto != null) {
     puerto.write(cmd);
   }
-  if (cmd == 'p') mensaje = "Reproduciendo en el ESP32...";
-  if (cmd == 'l') mensaje = "Loopeando en el ESP32 (apreta S para frenar)";
-  if (cmd == 's') mensaje = "Loop detenido";
+  if (cmd == 'p') {
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    mensaje = "Reproduciendo en el ESP32...";
+  }
+  if (cmd == 'l') {
+    grabando4x4 = false;
+    loopeando4x4 = true;
+    pulsoActual = 0;
+    estado4x4 = "LOOPEANDO 4/4";
+    mensaje = "Loopeando en el ESP32 (apreta S para frenar)";
+  }
+  if (cmd == 's') {
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    pulsoActual = 0;
+    estado4x4 = "DETENIDO";
+    mensaje = "Loop detenido";
+  }
   if (cmd == 'b') {
     totalEventos = 0;
     teclaActiva = -1;
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    pulsoActual = 0;
     mensaje = "Grabacion borrada";
+  }
+  if (cmd == 't') {
+    totalEventos = 0;
+    teclaActiva = -1;
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    pulsoActual = 0;
+    estado4x4 = "ESPERANDO 4 TAPS...";
+    mensaje = "Golpea 4 veces la tecla DO (pin 27) al ritmo deseado...";
+  }
+  if (cmd == 'c') {
+    totalEventos = 0;
+    teclaActiva = -1;
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    pulsoActual = 0;
+    estado4x4 = "CUENTA REGRESIVA";
+    mensaje = "Preparate... escuchando cuenta regresiva 4/4";
   }
 }
 
-// Recibe cada nota o silencio que envia el ESP32 por puerto Serie
+// Recibe cada nota, silencio y resultado numerico que envia el ESP32
 void serialEvent(Serial p) {
   String linea = p.readStringUntil('\n');
   if (linea == null) return;
@@ -148,10 +280,113 @@ void serialEvent(Serial p) {
   if (linea.equals("Melodia borrada.")) {
     totalEventos = 0;
     teclaActiva = -1;
+    grabando4x4 = false;
+    loopeando4x4 = false;
     mensaje = "Grabacion borrada";
     return;
   }
 
+  // Lectura de pulsos de calibracion y cuenta regresiva
+  if (linea.startsWith("Pulso ") && linea.length() >= 7) {
+    char dig = linea.charAt(6);
+    if (dig >= '1' && dig <= '4') {
+      pulsoActual = dig - '0';
+      grabando4x4 = false;
+      loopeando4x4 = false;
+      if (linea.indexOf("en t =") != -1) {
+        estado4x4 = "TAP " + pulsoActual + "/4";
+        mensaje = linea;
+      } else {
+        estado4x4 = "CUENTA " + pulsoActual + "/4";
+        mensaje = "Cuenta regresiva: pulso " + pulsoActual + " de 4";
+      }
+    }
+    return;
+  }
+
+  if (linea.indexOf("EMPEZA A TOCAR!") != -1) {
+    pulsoActual = 0;
+    grabando4x4 = true;
+    loopeando4x4 = false;
+    inicioGrabacionMs = millis();
+    estado4x4 = "GRABANDO 4/4...";
+    mensaje = "EMPEZA A TOCAR! El loop arranca solo al cerrar el compas 4/4";
+    return;
+  }
+
+  if (linea.startsWith("No se toco ninguna nota")) {
+    pulsoActual = 0;
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    estado4x4 = "SIN NOTAS";
+    mensaje = linea;
+    return;
+  }
+
+  if (linea.startsWith("Tempo fuera de rango")) {
+    pulsoActual = 0;
+    grabando4x4 = false;
+    loopeando4x4 = false;
+    estado4x4 = "FUERA DE RANGO";
+    mensaje = linea;
+    return;
+  }
+
+  if (linea.startsWith("Tempo estimado:")) {
+    bpmTexto = trim(linea.substring(linea.indexOf(':') + 1));
+    return;
+  }
+
+  if (linea.startsWith("Compas 4/4")) {
+    compasTexto = trim(linea.substring(linea.indexOf(':') + 1));
+    try {
+      String numTxt = trim(compasTexto.replace("ms", ""));
+      duracionCompasMs = max(200, Integer.parseInt(numTxt));
+    } catch (Exception e) {
+    }
+    return;
+  }
+
+  if (linea.startsWith("Error RMSE:")) {
+    rmseTexto = trim(linea.substring(linea.indexOf(':') + 1));
+    return;
+  }
+
+  if (linea.startsWith("Coeficiente R^2:")) {
+    r2Texto = trim(linea.substring(linea.indexOf(':') + 1));
+    return;
+  }
+
+  // Detecta el disparo automatico del loop al cerrar el compas 4/4
+  if (linea.indexOf("CIERRE DE COMPAS 4/4") != -1) {
+    grabando4x4 = false;
+    loopeando4x4 = true;
+    pulsoActual = 0;
+    estado4x4 = "LOOPEANDO 4/4";
+    return;
+  }
+
+  // Agrega al WAV/CSV el silencio final que calculo el ESP32 para cerrar 4/4
+  if (linea.startsWith("Silencio ajuste:")) {
+    grabando4x4 = false;
+    loopeando4x4 = true;
+    pulsoActual = 0;
+    estado4x4 = "LOOPEANDO 4/4";
+    try {
+      String numTxt = trim(linea.substring(linea.indexOf(':') + 1).replace("ms", ""));
+      int silAjuste = Integer.parseInt(numTxt);
+      if (silAjuste > 0 && totalEventos < MAX_EVENTOS) {
+        grabFreq[totalEventos] = 0;
+        grabDur[totalEventos] = silAjuste;
+        totalEventos++;
+      }
+      mensaje = "Loop 4/4 activo (+ " + silAjuste + " ms de ajuste) - Apreta S para frenar";
+    } catch (Exception e) {
+    }
+    return;
+  }
+
+  // --- Lectura original de notas y silencios (indice,duracion) ---
   String[] partes = split(linea, ',');
   if (partes.length != 2) return;
   if (totalEventos >= MAX_EVENTOS) return;
